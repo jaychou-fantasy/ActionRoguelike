@@ -159,7 +159,7 @@ bool USActionComponent::StartActionByName(AActor* Instigator, FName ActionName)
 			{
 				ServerStartActionByName(Instigator, ActionName);
 			}
-			TRACE_BOOKMARK(TEXT("StartActionByName"),*GetNameSafe(Action));
+			TRACE_BOOKMARK(TEXT("StartActionByName: %s"), *GetNameSafe(Action));
 			Action->StartAction(Instigator);
 			// @fixme: If actions performed on the server cannot replicate to the client,
 			// we need to replicate the "Actions Container" and the "bIsRunning" state.

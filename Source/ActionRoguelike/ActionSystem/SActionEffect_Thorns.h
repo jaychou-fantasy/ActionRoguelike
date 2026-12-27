@@ -24,6 +24,7 @@ public:
 	
 	
 protected:
+	UFUNCTION()
 	void OnHealthChanged(AActor* Instigator,USAttributeComponent* OwningComp,float NewHealth,float Delta);
 	
 	float ReflectFraction;

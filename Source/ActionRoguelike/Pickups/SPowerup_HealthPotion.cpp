@@ -2,6 +2,7 @@
 
 
 #include "SPowerup_HealthPotion.h"
+#include "SGameplayBalance.h"
 #include "SAttributeComponent.h"
 #include "SPlayerState.h"
 
@@ -11,7 +12,7 @@
 // Sets default values
 ASPowerup_HealthPotion::ASPowerup_HealthPotion()
 {
-	CreidtCost = 50;
+	CreidtCost = FSGameplayBalance::Get().HealthPotionCost;
 }
 
 void ASPowerup_HealthPotion::Interact_Implementation(APawn* InstigatorPawn)

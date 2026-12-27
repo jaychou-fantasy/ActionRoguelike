@@ -20,13 +20,13 @@ struct FActionRepData
 public:
 
 	UPROPERTY()
-	bool bIsRunning;
+	bool bIsRunning = false;
 
 	// This way, when the server plays the projectile animation, the client will display not only the projectile itself, but also the instigator's action.
 	// Because PlayAnimMontage is executed on the instigator.
 	// Previously, only bIsRunning was replicated, but the instigator wasn't passed along, resulting in the projectile being visible without the corresponding action animation.
 	UPROPERTY()
-	AActor* Instigator;
+	AActor* Instigator = nullptr;
 };
 
 

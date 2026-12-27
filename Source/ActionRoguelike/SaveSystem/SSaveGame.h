@@ -32,8 +32,16 @@ class ACTIONROGUELIKE_API USSaveGame : public USaveGame
 	
 
 public:
+	static constexpr int32 CurrentVersion = 1;
+
+	// Keep the CDO at zero: old tagged saves have no DataVersion property.
 	UPROPERTY()
-	int32 Credits;
+	int32 DataVersion = 0;
+
+	bool UpgradeToCurrentVersion();
+
+	UPROPERTY()
+	int32 Credits = 0;
 	
 	UPROPERTY()
 	TArray<FActorSaveData> SavedActors;

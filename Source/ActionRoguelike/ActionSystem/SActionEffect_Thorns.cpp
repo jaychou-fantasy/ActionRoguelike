@@ -2,13 +2,14 @@
 
 
 #include "SActionEffect_Thorns.h"
+#include "SGameplayBalance.h"
 #include "SAttributeComponent.h"
 #include "SAction.h"
 #include "SGameplayFunctionLibrary.h"
 
 USActionEffect_Thorns::USActionEffect_Thorns()
 {
-	ReflectFraction = 0.2f;
+	ReflectFraction = FSGameplayBalance::Get().ThornsReflectFraction;
 	
 	Duration = 0.0f;
 	Period = 0.0f;

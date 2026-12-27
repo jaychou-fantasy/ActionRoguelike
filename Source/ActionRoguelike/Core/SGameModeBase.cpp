@@ -2,6 +2,7 @@
 
 
 #include "SGameModeBase.h"
+#include "SGameplayBalance.h"
 #include "EnvironmentQuery/EnvQueryManager.h"
 #include "EnvironmentQuery/EnvQueryInstanceBlueprintWrapper.h"
 #include "EnvironmentQuery/EnvQueryTypes.h"
@@ -32,8 +33,9 @@ ASGameModeBase::ASGameModeBase()
 	
 	SlotName = "SaveGame01";
 
-	SpawnTimerInterval = 2.0f;
-	CreditsPerKill = 20;
+	const FSGameplayBalance& Balance = FSGameplayBalance::Get();
+	SpawnTimerInterval = Balance.SpawnTimerInterval;
+	CreditsPerKill = Balance.CreditsPerKill;
 
 	DesiredPowerupCount = 10;
 	RequiredPowerupDistance = 2000.0f;
@@ -57,6 +59,13 @@ void ASGameModeBase::InitGame(const FString& MapName, const FString& Options, FS
 
 void ASGameModeBase::WriteSaveGame()
 {
+	// An unreadable or newer save must never be overwritten with a fresh game.
+	if (!CurrentSaveGame || CurrentSaveGame->DataVersion != USSaveGame::CurrentVersion || !GameState)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("Save blocked for slot '%s'."), *SlotName);
+		return;
+	}
+
 	//Iterate all player states,we don't have proper ID to match yet(Require Steam or EOS)
 	for (int32 i =0;i<GameState->PlayerArray.Num();i++)
 		//gamestate is an array that save all player's states
@@ -104,36 +113,37 @@ void ASGameModeBase::WriteSaveGame()
 	}
 	
 	// save game to the ponited slot
-	UGameplayStatics::SaveGameToSlot(CurrentSaveGame,SlotName,0);
+	if (!UGameplayStatics::SaveGameToSlot(CurrentSaveGame, SlotName, 0))
+	{
+		UE_LOG(LogTemp, Error, TEXT("Failed to save slot '%s'."), *SlotName);
+	}
 	//save game to slot function would only save "CurrentSaveGame"(the things that you declare in SSaveGame class)
 }
 
 void ASGameModeBase::LoadSaveGame()
 {
 	UE_LOG(LogTemp,Warning,TEXT("Load SaveGame Called."));
-	if(UGameplayStatics::DoesSaveGameExist(SlotName,0))
+	const bool bExistingSlot = UGameplayStatics::DoesSaveGameExist(SlotName, 0);
+	USSaveGame* Save = Cast<USSaveGame>(bExistingSlot
+		? UGameplayStatics::LoadGameFromSlot(SlotName, 0)
+		: UGameplayStatics::CreateSaveGameObject(USSaveGame::StaticClass()));
+	if (!Save || !Save->UpgradeToCurrentVersion())
 	{
-		//if gamesave exists,then load it from slot;
-		CurrentSaveGame = Cast<USSaveGame>(UGameplayStatics::LoadGameFromSlot(SlotName,0));
-	    if(CurrentSaveGame ==nullptr)
-		{
-			UE_LOG(LogTemp,Warning,TEXT("Failed to load SaveGame Data."));
-			return;
-		}
-		//this place changed
+		CurrentSaveGame = nullptr;
+		UE_LOG(LogTemp, Warning, TEXT("Unreadable or incompatible slot '%s' (version %d). Saving disabled."),
+			*SlotName, Save ? Save->DataVersion : INDEX_NONE);
+		return;
 	}
-	else
-		//no need to iterate when first create a savegame object
-	{
-		//if not,then create a gamesave
-		CurrentSaveGame = Cast<USSaveGame>(UGameplayStatics::CreateSaveGameObject(USSaveGame::StaticClass()));
-		//to ensure has a SaveGame instance to use in "WriteSaveGame"
-		UE_LOG(LogTemp,Log,TEXT("Created New SaveGame Data."));
-	}
+	// Migration stays in memory until the player explicitly saves.
+	CurrentSaveGame = Save;
 }
 
 void ASGameModeBase::LoadActorData()
 {
+	if (!CurrentSaveGame)
+	{
+		return;
+	}
 	for (FActorIterator It(GetWorld());It;++It)
 	{
 		AActor* Actor = *It;
@@ -141,7 +151,7 @@ void ASGameModeBase::LoadActorData()
 		{
 			continue;
 		}
-		for (FActorSaveData ActorData : CurrentSaveGame->SavedActors)
+		for (const FActorSaveData& ActorData : CurrentSaveGame->SavedActors)
 		{
 			if (ActorData.ActorName == Actor->GetName())
 			{
@@ -153,6 +163,7 @@ void ASGameModeBase::LoadActorData()
 					
 				FMemoryReader MemReader(ActorData.ByteData);
 				FObjectAndNameAsStringProxyArchive Ar(MemReader,true);
+				Ar.ArIsSaveGame = true;
 				//convert back(same function,inverse usage)
 				Actor->Serialize(Ar);
 				UE_LOG(LogTemp,Warning,TEXT("Serialize succeed."));
@@ -173,7 +184,7 @@ void ASGameModeBase::LoadActorData()
 void ASGameModeBase::HandleStartingNewPlayer_Implementation(APlayerController* NewPlayer)
 {
 	ASPlayerState* PS = NewPlayer->GetPlayerState<ASPlayerState>();
-	if (ensure(PS))
+	if (ensure(PS) && CurrentSaveGame)
 	{
 		PS->LoadPlayerState(CurrentSaveGame);
 	}
@@ -218,7 +229,7 @@ void ASGameModeBase::SpawnBotTimeElapsed()
 
 	UE_LOG(LogTemp, Log, TEXT("Found %i alive bots."), NrOfAliveBots);
 
-	float MaxBotCount = 10.0f;
+	float MaxBotCount = static_cast<float>(FSGameplayBalance::Get().FallbackMaxBots);
 	if (DifficultyCurve)
 	{
 		MaxBotCount = DifficultyCurve->GetFloatValue(GetWorld()->TimeSeconds);
@@ -269,13 +280,26 @@ void ASGameModeBase::OnBotSpawnQueryCompleted(UEnvQueryInstanceBlueprintWrapper*
 			TArray<FMonsterInfoRow*> Rows;
 			MonsterTable->GetAllRows("",Rows);//the first parameter called "Context String",no use(at least so far for me)
 			
+			if (Rows.IsEmpty())
+			{
+				UE_LOG(LogTemp, Warning, TEXT("No monster rows in %s"), *GetPathNameSafe(MonsterTable));
+				return;
+			}
+
 			//get random enemy(this version didn't use weight)
 			int32 RandomIndex = FMath::RandRange(0,Rows.Num()-1);
 			FMonsterInfoRow* SelectedRow = Rows[RandomIndex];
 			
-			 UAssetManager* Manager = UAssetManager::GetIfInitialized();
+			UAssetManager* Manager = UAssetManager::GetIfInitialized();
 			if (Manager)
 			{
+				if (!SelectedRow || !SelectedRow->MonsterId.IsValid()
+					|| !Manager->GetPrimaryAssetPath(SelectedRow->MonsterId).IsValid())
+				{
+					UE_LOG(LogTemp, Warning, TEXT("Unregistered monster '%s' in %s"),
+						SelectedRow ? *SelectedRow->MonsterId.ToString() : TEXT("null"), *GetPathNameSafe(MonsterTable));
+					return;
+				}
 				LogOnScreen(this,"Load Monster...",FColor::Green);
 				
 				TArray<FName> Bundles;//this represent "which detailed part of the content" that should be refered
@@ -310,7 +334,11 @@ void ASGameModeBase::OnMonsterLoaded(FPrimaryAssetId LoadedId, FVector SpawnLoca
 		USMonsterData* MonsterData = Cast<USMonsterData>(Manager->GetPrimaryAssetObject(LoadedId));
 		//
 		
-		if (MonsterData)
+		if (!MonsterData || !MonsterData->MonsterClass)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("Missing monster data or class for %s"), *LoadedId.ToString());
+			return;
+		}
 		{
 			//i don't whther this can be omitted
 			FActorSpawnParameters SpawnParams;
@@ -322,7 +350,7 @@ void ASGameModeBase::OnMonsterLoaded(FPrimaryAssetId LoadedId, FVector SpawnLoca
 			//grant action&buffs(etc.) to New_Monster created
 			if (NewBot)
 			{
-				LogOnScreen(this,FString::Printf(TEXT("Spawn enemy : (%s)"),*GetNameSafe(NewBot),*GetNameSafe(MonsterData)));
+				LogOnScreen(this,FString::Printf(TEXT("Spawn enemy : (%s), monster data: (%s)"),*GetNameSafe(NewBot),*GetNameSafe(MonsterData)));
 				
 				USActionComponent* ActionComp = Cast<USActionComponent>(NewBot->GetComponentByClass(USActionComponent::StaticClass()));
 				if (ActionComp)
@@ -337,24 +365,37 @@ void ASGameModeBase::OnMonsterLoaded(FPrimaryAssetId LoadedId, FVector SpawnLoca
 	}
 }
 
+static bool IsSpawnablePowerupClass(TSubclassOf<AActor> Candidate)
+{
+	const UClass* PowerupClass = Candidate.Get();
+	return IsValid(PowerupClass)
+		&& !PowerupClass->HasAnyClassFlags(CLASS_Abstract | CLASS_Deprecated | CLASS_NewerVersionExists);
+}
+
 //spawn power_ups
 void ASGameModeBase::SpawnPowerupTimeElapsed()
 {
 	UE_LOG(LogTemp, Log, TEXT("SpawnPowerupTimeElapsed CALLED"));
-	//make sure we have assigned at least one powerup class to spawn
-	if (ensure(PowerupClasses.Num() > 0))
+	if (!PowerupClasses.ContainsByPredicate(IsSpawnablePowerupClass))
 	{
-		UE_LOG(LogTemp, Log, TEXT("PowerupClasses count: %d"), PowerupClasses.Num());
+		UE_LOG(LogTemp, Warning, TEXT("%s: no spawnable entries in PowerupClasses; skipping EQS"), *GetNameSafe(this));
+		return;
+	}
+	if (!PowerupSpawnQuery)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("%s: PowerupSpawnQuery is not configured"), *GetNameSafe(this));
+		return;
+	}
+	UE_LOG(LogTemp, Log, TEXT("PowerupClasses count: %d"), PowerupClasses.Num());
 
-		// nullptr refers to the returned wrapper class, but what we need is UEnvQueryInstanceBlueprintWrapper, so we'll just use nullptr without adding anything extra
-		UEnvQueryInstanceBlueprintWrapper* QueryInstance = UEnvQueryManager::RunEQSQuery(this, PowerupSpawnQuery, this, EEnvQueryRunMode::AllMatching, nullptr);
-		if (ensure(QueryInstance))
-		{
-			UE_LOG(LogTemp, Log, TEXT("EQS Query Started"));
+	// nullptr refers to the returned wrapper class, but what we need is UEnvQueryInstanceBlueprintWrapper, so we'll just use nullptr without adding anything extra
+	UEnvQueryInstanceBlueprintWrapper* QueryInstance = UEnvQueryManager::RunEQSQuery(this, PowerupSpawnQuery, this, EEnvQueryRunMode::AllMatching, nullptr);
+	if (ensure(QueryInstance))
+	{
+		UE_LOG(LogTemp, Log, TEXT("EQS Query Started"));
 
-			// When the query finishes, it's a delegate -- once completed, it transmits information. Our new function needs this data, so we use AddDynamic
-			QueryInstance->GetOnQueryFinishedEvent().AddDynamic(this, &ASGameModeBase::OnPowerupSpawnQueryCompleted);
-		}
+		// When the query finishes, it's a delegate -- once completed, it transmits information. Our new function needs this data, so we use AddDynamic
+		QueryInstance->GetOnQueryFinishedEvent().AddDynamic(this, &ASGameModeBase::OnPowerupSpawnQueryCompleted);
 	}
 }
 
@@ -366,6 +407,14 @@ void ASGameModeBase::OnPowerupSpawnQueryCompleted(UEnvQueryInstanceBlueprintWrap
 		UE_LOG(LogTemp, Error, TEXT("Spawn Power up EQS Query Failed! Status: %d"), (int)QueryStatus);
 		return;
 	}
+	// The asynchronous query can finish after the configured classes have changed.
+	const TArray<TSubclassOf<AActor>> SpawnableClasses = PowerupClasses.FilterByPredicate(IsSpawnablePowerupClass);
+	if (SpawnableClasses.IsEmpty())
+	{
+		UE_LOG(LogTemp, Warning, TEXT("%s: no spawnable entries in PowerupClasses after EQS"), *GetNameSafe(this));
+		return;
+	}
+
 	// The most important step: extract EQS results as an array of locations
 	TArray<FVector> Locations = QueryInstance->GetResultsAsLocations();
 	UE_LOG(LogTemp, Warning, TEXT("Locations found: %d"), Locations.Num());
@@ -411,21 +460,15 @@ void ASGameModeBase::OnPowerupSpawnQueryCompleted(UEnvQueryInstanceBlueprintWrap
 		}
 
 		// Pick a random power-up class
-		int32 RandomClassIndex = FMath::RandRange(0, PowerupClasses.Num() - 1);
-		TSubclassOf<AActor> RandomPowerupClass = PowerupClasses[RandomClassIndex];
-		if (RandomClassIndex)
-		{
-			UE_LOG(LogTemp, Error, TEXT("RandomPowerupClass is NULL"));
-		}
+		const int32 RandomClassIndex = FMath::RandRange(0, SpawnableClasses.Num() - 1);
+		const TSubclassOf<AActor> RandomPowerupClass = SpawnableClasses[RandomClassIndex];
 
 		if (AActor* SpawnedActor = GetWorld()->SpawnActor<AActor>(RandomPowerupClass, PickedLocation, FRotator::ZeroRotator))   // The SpawnParameter uses default values �� what's the difference?
 		{
 			UE_LOG(LogTemp, Log, TEXT("Spawn SUCCESS: %s"), *SpawnedActor->GetName());
+			UsedLocations.Add(PickedLocation);
+			SpawnCounter++;
 		}
-
-		// Keep for distance check
-		UsedLocations.Add(PickedLocation);
-		SpawnCounter++;
 	}
 
 }
@@ -446,7 +489,7 @@ void ASGameModeBase::OnActorKilled(AActor* VictimActor, AActor* Killer)
 		Delegate.BindUFunction(this, "RespawnPlayerElapsed", Player->GetController(), Player);
 		// The delegate allows passing variables to the timer's function
 
-		float RespawnDelay = 2.0f;
+		const float RespawnDelay = FSGameplayBalance::Get().RespawnDelay;
 
 		GetWorldTimerManager().SetTimer(TimerHandle_RespawnDelay, Delegate, RespawnDelay, false);
 	}
@@ -466,12 +509,18 @@ void ASGameModeBase::OnActorKilled(AActor* VictimActor, AActor* Killer)
 
 void ASGameModeBase::RespawnPlayerElapsed(AController* Controller, ASCharacter* SCharacter)
 {
-	if (ensure(Controller))
+	if (IsValid(Controller))
 	{
+		// A long configured delay can outlive the corpse or another respawn.
+		if (Controller->GetPawn() && Controller->GetPawn() != SCharacter)
+		{
+			return;
+		}
 		Controller->UnPossess();
-		// Release control of the character
-		SCharacter->Destroy();
-		// Destroy the corpse
+		if (IsValid(SCharacter))
+		{
+			SCharacter->Destroy();
+		}
 		RestartPlayer(Controller);
 	}
 }

@@ -2,6 +2,7 @@
 
 
 #include "SAction_ProjectileAttack.h"
+#include "SGameplayBalance.h"
 #include "GameFramework/Character.h"
 #include "Kismet/GameplayStatics.h"
 
@@ -55,8 +56,9 @@ void USAction_ProjectileAttack::AttackDelay_Elapsed(ACharacter* InstigatorCharac
 
 		//GetWorld()->SpawnActor<AActor>(ProjectileClass, SpawnTM, SpawnParams);//Spawn Transform Matrix
 
+		const FSGameplayBalance& Balance = FSGameplayBalance::Get();
 		FCollisionShape Shape;
-		Shape.SetSphere(20.0f);
+		Shape.SetSphere(Balance.ProjectileAimRadius);
 
 		//Ignore Player;
 		FCollisionQueryParams Params;
@@ -78,7 +80,7 @@ void USAction_ProjectileAttack::AttackDelay_Elapsed(ACharacter* InstigatorCharac
 
 		FHitResult Hit;
 		FVector TraceStart = InstigatorCharacter->GetPawnViewLocation();
-		FVector TraceEnd = TraceStart + (InstigatorCharacter->GetControlRotation().Vector() * 5000);
+		FVector TraceEnd = TraceStart + (InstigatorCharacter->GetControlRotation().Vector() * Balance.ProjectileAimRange);
 
 
 		FRotator ProjRotation;

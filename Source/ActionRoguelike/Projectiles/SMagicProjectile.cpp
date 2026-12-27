@@ -2,6 +2,7 @@
 
 
 #include "SMagicProjectile.h"
+#include "SGameplayBalance.h"
 #include "Components/SphereComponent.h"
 #include "SAttributeComponent.h"
 #include "SGameplayFunctionLibrary.h"
@@ -48,7 +49,8 @@ void ASMagicProjectile::OnActorOverlap(UPrimitiveComponent* OverlappedComponent,
 		}
 
 		//USAttributeComponent* AttributeComp = USAttributeComponent::GetAttributes(OtherActor);
-		if (USGameplayFunctionLibrary::ApplyDirectionalDamage(GetInstigator(), OtherActor, DamageAmount, SweepResult))
+		const float ScaledDamage = FSGameplayBalance::Get().ScaleMagicDamage(DamageAmount);
+		if (USGameplayFunctionLibrary::ApplyDirectionalDamage(GetInstigator(), OtherActor, ScaledDamage, SweepResult))
 		{
 			Explode();
 			// Add the burning action to OtherActor

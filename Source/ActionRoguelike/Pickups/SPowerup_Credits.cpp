@@ -2,11 +2,12 @@
 
 
 #include "SPowerup_Credits.h"
+#include "SGameplayBalance.h"
 #include "SPlayerState.h"
 
 ASPowerup_Credits::ASPowerup_Credits()
 {
-	CreditsAmount = 80;
+	CreditsAmount = FSGameplayBalance::Get().CreditsPickup;
 }
 
 void ASPowerup_Credits::Interact_Implementation(APawn* InstigatorPawn)

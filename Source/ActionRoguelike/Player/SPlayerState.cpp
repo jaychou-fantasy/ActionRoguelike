@@ -77,7 +77,7 @@ void ASPlayerState::OnRep_Credits(int32 OldCredits)
 // 	OnCreditsChanged.Broadcast(this, NewCredits, Delta);
 // }
 
-void ASPlayerState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) __const
+void ASPlayerState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	
